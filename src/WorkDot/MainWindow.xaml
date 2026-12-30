@@ -41,6 +41,7 @@
                 <MenuItem x:Name="MenuVersionHeader" Header="WorkDot v1.5.0" IsEnabled="False"/>
                 <Separator/>
                 <MenuItem x:Name="MenuClockActionItem" Header="퇴근하기" FontWeight="SemiBold" Click="OnMenuClockActionClick"/>
+                <MenuItem Header="근무 대시보드 열기" FontWeight="SemiBold" Click="OnOpenDashboardClick"/>
                 <Separator/>
                 <MenuItem Header="환경설정" Click="OnOpenSettingsClick"/>
                 <MenuItem Header="근태홈 열기" Click="OnOpenPortalClick"/>
@@ -273,6 +274,64 @@
                                        HorizontalAlignment="Center"/>
                         </StackPanel>
                     </StackPanel>
+
+                    <!-- 월간 누적 (선택 표시) -->
+                    <StackPanel x:Name="ColMonthlyPanel"
+                                Orientation="Horizontal"
+                                VerticalAlignment="Center"
+                                Visibility="Collapsed">
+                        <Border x:Name="DivMonthly"
+                                Width="1"
+                                Background="#27272A"
+                                Margin="7,2"
+                                VerticalAlignment="Stretch"/>
+                        <StackPanel x:Name="ColMonthly" VerticalAlignment="Center" MinWidth="38">
+                            <TextBlock x:Name="HeaderMonthlyText"
+                                       Text="월간"
+                                       FontFamily="{StaticResource SansFont}"
+                                       FontSize="9.5"
+                                       FontWeight="SemiBold"
+                                       Foreground="#A1A1AA"
+                                       HorizontalAlignment="Center"
+                                       Margin="0,0,0,1"/>
+                            <TextBlock x:Name="ValMonthlyText"
+                                       Text="00:00"
+                                       FontFamily="{StaticResource MonoFont}"
+                                       FontSize="11.5"
+                                       FontWeight="SemiBold"
+                                       Foreground="#FAFAFA"
+                                       HorizontalAlignment="Center"/>
+                        </StackPanel>
+                    </StackPanel>
+
+                    <!-- 앞으로 일평균 (선택 표시) -->
+                    <StackPanel x:Name="ColDailyAvgPanel"
+                                Orientation="Horizontal"
+                                VerticalAlignment="Center"
+                                Visibility="Collapsed">
+                        <Border x:Name="DivDailyAvg"
+                                Width="1"
+                                Background="#27272A"
+                                Margin="7,2"
+                                VerticalAlignment="Stretch"/>
+                        <StackPanel x:Name="ColDailyAvg" VerticalAlignment="Center" MinWidth="38">
+                            <TextBlock x:Name="HeaderDailyAvgText"
+                                       Text="일평균"
+                                       FontFamily="{StaticResource SansFont}"
+                                       FontSize="9.5"
+                                       FontWeight="SemiBold"
+                                       Foreground="#22D3EE"
+                                       HorizontalAlignment="Center"
+                                       Margin="0,0,0,1"/>
+                            <TextBlock x:Name="ValDailyAvgText"
+                                       Text="08:00"
+                                       FontFamily="{StaticResource MonoFont}"
+                                       FontSize="11.5"
+                                       FontWeight="SemiBold"
+                                       Foreground="#22D3EE"
+                                       HorizontalAlignment="Center"/>
+                        </StackPanel>
+                    </StackPanel>
                 </StackPanel>
 
                 <!-- 2. Divider + Icon Action Bar (Hidden in Mini Mode, Shown on Hover) -->
@@ -287,6 +346,21 @@
                             Background="#27272A"
                             Margin="6,0,4,0"
                             VerticalAlignment="Center"/>
+
+                    <!-- Dashboard Button (근무 대시보드) -->
+                    <Button x:Name="DashboardIconButton"
+                            Style="{StaticResource ModernIconBtnStyle}"
+                            ToolTip="근무 대시보드 열기"
+                            Click="OnOpenDashboardClick"
+                            Margin="0,0,1,0">
+                        <Path Data="{StaticResource GeomDashboard}"
+                              Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
+                              StrokeThickness="1.9"
+                              StrokeStartLineCap="Round"
+                              StrokeEndLineCap="Round"
+                              Width="14.5" Height="14.5"
+                              Stretch="Uniform"/>
+                    </Button>
 
                     <!-- Home Button (근태홈 열기) -->
                     <Button x:Name="PortalIconButton"

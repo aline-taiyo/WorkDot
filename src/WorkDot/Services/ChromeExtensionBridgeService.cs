@@ -48,6 +48,7 @@ public sealed class ChromeExtensionBridgeService : IDisposable
     public bool IsExtensionConnected => (DateTime.UtcNow - _lastSeenUtc) <= ConnectedWindow;
 
     public event Action<string>? ProbeReceived;
+    public event Action<string>? DashboardDataReceived;
     public event Action<bool>? ConnectionStateChanged;
 
     public static string InstalledExtensionFolderPath =>
@@ -142,7 +143,8 @@ public sealed class ChromeExtensionBridgeService : IDisposable
         if (string.IsNullOrWhiteSpace(action))
             return;
 
-        if (action == "REFRESH" && _commandQueue.Any(c => c.Action == "REFRESH" && c.ExpiresUtc > DateTime.UtcNow))
+        if ((action == "REFRESH" || action.StartsWith("FETCH_DASHBOARD", StringComparison.Ordinal)) &&
+            _commandQueue.Any(c => c.Action == action && c.ExpiresUtc > DateTime.UtcNow))
             return;
 
         _commandQueue.Enqueue(new BridgeCommand(Guid.NewGuid().ToString("N"), action, DateTime.UtcNow.AddSeconds(15)));
@@ -238,6 +240,18 @@ public sealed class ChromeExtensionBridgeService : IDisposable
                     if (!string.IsNullOrWhiteSpace(body))
                     {
                         ProbeReceived?.Invoke(body);
+                    }
+                    await WriteHttpResponseAsync(stream, 200, "OK", "{\"ok\":true}");
+                    return;
+                }
+
+                if (method.Equals("POST", StringComparison.OrdinalIgnoreCase) &&
+                    path.Equals("/api/dashboard-data", StringComparison.OrdinalIgnoreCase))
+                {
+                    MarkExtensionSeen();
+                    if (!string.IsNullOrWhiteSpace(body))
+                    {
+                        DashboardDataReceived?.Invoke(body);
                     }
                     await WriteHttpResponseAsync(stream, 200, "OK", "{\"ok\":true}");
                     return;

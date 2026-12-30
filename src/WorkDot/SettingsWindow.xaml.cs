@@ -196,6 +196,8 @@ public partial class SettingsWindow : Window
             ShowWorkCheck.IsChecked = s.ShowWorkColumn;
             ShowBreakCheck.IsChecked = s.ShowBreakColumn;
             ShowClockOutCheck.IsChecked = s.ShowClockOutColumn;
+            ShowMonthlyCheck.IsChecked = s.ShowMonthlyColumn;
+            ShowDailyAvgCheck.IsChecked = s.ShowDailyAvgColumn;
             ShowCategoryLabelsCheck.IsChecked = s.ShowCategoryLabels;
             UpdateCategoryFontSizeControlState(s.ShowCategoryLabels);
 
@@ -394,6 +396,8 @@ public partial class SettingsWindow : Window
         bool showWork = ShowWorkCheck.IsChecked == true;
         bool showBreak = ShowBreakCheck.IsChecked == true;
         bool showClockOut = ShowClockOutCheck.IsChecked == true;
+        bool showMonthly = ShowMonthlyCheck.IsChecked == true;
+        bool showDailyAvg = ShowDailyAvgCheck.IsChecked == true;
         bool showCategoryLabels = ShowCategoryLabelsCheck.IsChecked == true;
         bool topMost = AlwaysOnTopCheck.IsChecked == true;
         bool startup = RunAtStartupCheck.IsChecked == true;
@@ -408,6 +412,8 @@ public partial class SettingsWindow : Window
             s.ShowWorkColumn = showWork;
             s.ShowBreakColumn = showBreak;
             s.ShowClockOutColumn = showClockOut;
+            s.ShowMonthlyColumn = showMonthly;
+            s.ShowDailyAvgColumn = showDailyAvg;
             s.ShowCategoryLabels = showCategoryLabels;
             s.AlwaysOnTop = topMost;
             s.RunAtStartup = startup;

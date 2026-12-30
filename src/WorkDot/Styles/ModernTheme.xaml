@@ -5,7 +5,8 @@
     <!-- SHADCN/UI & TAILWIND ZINC DESIGN SYSTEM (Modern React Style)        -->
     <!-- =================================================================== -->
 
-    <FontFamily x:Key="SansFont">Pretendard, Segoe UI Variable Display, Malgun Gothic, Segoe UI</FontFamily>
+    <FontFamily x:Key="DashboardFont">pack://application:,,,/Assets/Fonts/#Pretendard</FontFamily>
+    <FontFamily x:Key="SansFont">pack://application:,,,/Assets/Fonts/#Pretendard, Segoe UI Variable Display, Malgun Gothic, Segoe UI</FontFamily>
     <FontFamily x:Key="MonoFont">JetBrains Mono, Cascadia Code, Consolas, Segoe UI</FontFamily>
 
     <!-- 1. Feather / Lucide Vector Icons (24x24 Coordinate Space, Round Caps & Joins) -->
@@ -33,6 +34,8 @@
     <Geometry x:Key="GeomForward">M 5.5,2.5 L 10,7 L 5.5,11.5</Geometry>
     <!-- Check -->
     <Geometry x:Key="GeomCheck">M 2.5,7.2 L 5.5,10.2 L 11.5,3.8</Geometry>
+    <!-- Dashboard / Analytics Bar Chart -->
+    <Geometry x:Key="GeomDashboard">M 4,20 L 20,20 M 6.5,20 L 6.5,12.5 M 12,20 L 12,6.5 M 17.5,20 L 17.5,9.5</Geometry>
 
     <!-- =================================================================== -->
     <!-- 2. shadcn/ui Button Styles (rounded-md = 6px)                       -->

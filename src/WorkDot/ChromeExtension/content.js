@@ -18,10 +18,14 @@
         u.includes('attend') ||
         u.includes('timeline') ||
         u.includes('clock') ||
-        u.includes('status')
+        u.includes('status') ||
+        u.includes('calendar') ||
+        u.includes('holiday') ||
+        u.includes('vacation') ||
+        u.includes('work')
       ) {
         apiLogs.push({ url: String(url), data, ts: Date.now() });
-        if (apiLogs.length > 30) apiLogs.shift();
+        if (apiLogs.length > 60) apiLogs.shift();
         scheduleProbe(250);
       }
     } catch {}
@@ -1340,9 +1344,734 @@
         return true;
       }
 
+      if (msg.type === 'WORKDOT_EXTRACT_MONTHLY') {
+        fetchDashboardInPageContext(msg.yearMonth)
+          .then((res) => sendResponse(res))
+          .catch((err) =>
+            sendResponse({
+              days: [],
+              calendarEvents: [],
+              calendars: [],
+              discoveredMonthlyApiUrl: null,
+              error: err?.message || 'extract error'
+            })
+          );
+        return true;
+      }
+
       return false;
     });
   } catch {}
+
+  const parseDurationToMinutes = (raw) => {
+    if (typeof raw === 'number' && isFinite(raw) && raw > 0) {
+      // DaouOffice sumWorkingHours is usually in seconds (e.g. 28800 = 8h).
+      // Values > 1440 are seconds (or ms if > 100000).
+      if (raw > 100000) return Math.round(raw / 60000);
+      if (raw > 1440) return Math.round(raw / 60);
+      return Math.round(raw);
+    }
+    if (typeof raw !== 'string') return 0;
+    const s = raw.trim();
+    if (!s) return 0;
+    let m = s.match(/(\d+)\s*h\s*(\d+)\s*m/i) || s.match(/(\d+)\s*시간\s*(\d+)\s*분/);
+    if (m) return parseInt(m[1], 10) * 60 + parseInt(m[2], 10);
+    m = s.match(/(\d+)\s*시간(?!\s*\d)/);
+    if (m) return parseInt(m[1], 10) * 60;
+    m = s.match(/^(\d{1,2}):([0-5]\d)(?::([0-5]\d))?$/);
+    if (m) return parseInt(m[1], 10) * 60 + parseInt(m[2], 10);
+    return 0;
+  };
+
+  const normalizeIsoDate = (raw, fallbackYearMonth) => {
+    if (typeof raw !== 'string') return null;
+    const s = raw.trim();
+    let m = s.match(/(\d{4})[-./](\d{1,2})[-./](\d{1,2})/);
+    if (m) return `${m[1]}-${pad2(parseInt(m[2], 10))}-${pad2(parseInt(m[3], 10))}`;
+    m = s.match(/^(\d{4})(\d{2})(\d{2})$/);
+    if (m) return `${m[1]}-${m[2]}-${m[3]}`;
+    if (fallbackYearMonth) {
+      const [fy, fm] = fallbackYearMonth.split('-');
+      m = s.match(/(?:^|\s)(\d{1,2})\.(\d{1,2})(?:\s|\(|$)/);
+      if (m && pad2(parseInt(m[1], 10)) === fm) {
+        return `${fy}-${fm}-${pad2(parseInt(m[2], 10))}`;
+      }
+      m = s.match(/^(\d{1,2})\s*\([월화수목금토일]\)/);
+      if (m) {
+        const d = parseInt(m[1], 10);
+        if (d >= 1 && d <= 31) return `${fy}-${fm}-${pad2(d)}`;
+      }
+    }
+    return null;
+  };
+
+  const extractMonthlyDataFromPage = (requestedYearMonth) => {
+    const now = new Date();
+    const ym =
+      requestedYearMonth && /^\d{4}-\d{2}$/.test(requestedYearMonth)
+        ? requestedYearMonth
+        : `${now.getFullYear()}-${pad2(now.getMonth() + 1)}`;
+
+    const dayMap = new Map();
+    let discoveredMonthlyApiUrl = null;
+    let bestApiCount = 0;
+
+    const upsertDay = (date, patch) => {
+      if (!date || !date.startsWith(ym)) return;
+      const cur = dayMap.get(date) || {
+        date,
+        clockIn: null,
+        clockOut: null,
+        workedMinutes: 0,
+        isHoliday: false,
+        holidayName: null,
+        leaveLabel: null,
+        statusLabel: null
+      };
+      if (patch.clockIn && !cur.clockIn) cur.clockIn = patch.clockIn;
+      if (patch.clockOut && !cur.clockOut) cur.clockOut = patch.clockOut;
+      if (typeof patch.workedMinutes === 'number' && patch.workedMinutes > cur.workedMinutes) {
+        cur.workedMinutes = patch.workedMinutes;
+      }
+      if (patch.isHoliday) cur.isHoliday = true;
+      if (patch.holidayName && !cur.holidayName) cur.holidayName = patch.holidayName;
+      if (patch.leaveLabel && !cur.leaveLabel) cur.leaveLabel = patch.leaveLabel;
+      if (patch.statusLabel && !cur.statusLabel) cur.statusLabel = patch.statusLabel;
+      dayMap.set(date, cur);
+    };
+
+    const detectLeaveOrHolidayFromLabel = (label) => {
+      if (!label) return { isHoliday: false, holidayName: null, leaveLabel: null };
+      const t = clean(label);
+      let isHoliday = false;
+      let holidayName = null;
+      let leaveLabel = null;
+      if (/(놀금|지정\s*휴일|공휴일|대체공휴일|임시공휴일|창립기념일|전사\s*휴무|회사\s*휴무|휴일|휴무)/.test(t)) {
+        isHoliday = true;
+        holidayName = t;
+      }
+      if (/(반반차|오전반차|오후반차|반차|연차|월차|휴가|병가|경조|포상휴가|대체휴가)/.test(t)) {
+        leaveLabel = t;
+      }
+      return { isHoliday, holidayName, leaveLabel };
+    };
+
+    // 1. Scan intercepted API logs
+    for (let i = apiLogs.length - 1; i >= 0; i--) {
+      const entry = apiLogs[i];
+      if (!entry || !entry.data) continue;
+      const foundDatesInEntry = new Set();
+
+      const visit = (obj) => {
+        if (!obj || typeof obj !== 'object') return;
+        if (Array.isArray(obj)) {
+          obj.forEach(visit);
+          return;
+        }
+
+        const rawDate =
+          obj.detailDay?.day ??
+          obj.accrualDate ??
+          obj.workDate ??
+          obj.baseDate ??
+          obj.attndDate ??
+          obj.targetDate ??
+          obj.solarDate ??
+          obj.logDate ??
+          obj.date ??
+          obj.day;
+
+        const isoDate = normalizeIsoDate(String(rawDate || ''), ym);
+        if (isoDate && isoDate.startsWith(ym)) {
+          const inRaw = toLocalTimeHms(
+            obj.startWorkTime ??
+              obj.clockInTime ??
+              obj.workInTime ??
+              obj.attndInTime ??
+              obj.inTime ??
+              obj.clockInHistory?.checkTime
+          );
+          const outRaw = toLocalTimeHms(
+            obj.endWorkTime ??
+              obj.clockOutTime ??
+              obj.workOutTime ??
+              obj.attndOutTime ??
+              obj.outTime ??
+              obj.clockOutHistory?.checkTime
+          );
+          const timeRe = /\b([01]\d|2[0-3]):[0-5]\d\b/;
+          const clockIn = typeof inRaw === 'string' && timeRe.test(inRaw) ? inRaw.match(timeRe)[0] : null;
+          const clockOut = typeof outRaw === 'string' && timeRe.test(outRaw) ? outRaw.match(timeRe)[0] : null;
+
+          let workedMinutes = 0;
+          const durationCandidates = [
+            obj.dailyWorkHoursDto?.sumWorkingHours,
+            obj.sumWorkingHours,
+            obj.workingTime?.totalStr,
+            obj.workingTime?.total,
+            obj.totalWorkingHours,
+            obj.recognizedWorkingHours,
+            obj.workTime,
+            obj.workingHours
+          ];
+          for (const dc of durationCandidates) {
+            const mins = parseDurationToMinutes(dc);
+            if (mins > 0) {
+              workedMinutes = mins;
+              break;
+            }
+          }
+
+          const statusText = [
+            obj.dayWorkStatusName,
+            obj.workStatusName,
+            obj.vacationName,
+            obj.leaveName,
+            obj.holidayName,
+            obj.statusName
+          ]
+            .filter((v) => typeof v === 'string' && v.trim())
+            .join(' ');
+          const parsedLabels = detectLeaveOrHolidayFromLabel(statusText);
+          const isHoliday = Boolean(obj.holiDay === true || obj.holiday === true || obj.isHoliday === true || parsedLabels.isHoliday);
+
+          if (clockIn || clockOut || workedMinutes > 0 || isHoliday || parsedLabels.leaveLabel) {
+            foundDatesInEntry.add(isoDate);
+            upsertDay(isoDate, {
+              clockIn,
+              clockOut,
+              workedMinutes,
+              isHoliday,
+              holidayName: typeof obj.holidayName === 'string' && obj.holidayName.trim() ? obj.holidayName.trim() : parsedLabels.holidayName,
+              leaveLabel: parsedLabels.leaveLabel,
+              statusLabel: clean(statusText) || null
+            });
+          }
+        }
+
+        for (const k of Object.keys(obj)) {
+          if (typeof obj[k] === 'object') visit(obj[k]);
+        }
+      };
+
+      try {
+        visit(entry.data);
+      } catch {}
+
+      if (foundDatesInEntry.size >= 3 && foundDatesInEntry.size > bestApiCount && entry.url) {
+        bestApiCount = foundDatesInEntry.size;
+        discoveredMonthlyApiUrl = entry.url;
+      }
+    }
+
+    // 2. DOM table / calendar / accordion extraction on /ehr/app/attend/my-attendance-status
+    const bodyText = clean(document.body?.innerText || '').slice(0, 800);
+    const headerMonthMatch = bodyText.match(/(20\d{2})\s*[.-]\s*(\d{1,2})/) || bodyText.match(/(20\d{2})년\s*(\d{1,2})월/);
+    const domMatchesMonth =
+      !headerMonthMatch ||
+      `${headerMonthMatch[1]}-${pad2(parseInt(headerMonthMatch[2], 10))}` === ym;
+
+    if (domMatchesMonth) {
+      const rows = Array.from(
+        document.querySelectorAll('tr, .tb_row, .timeline_row, [class*="attend_row"], [class*="week_row"], [class*="day_row"], li')
+      );
+      for (const row of rows) {
+        const rowTxt = clean(row.innerText);
+        if (!rowTxt || rowTxt.length > 350) continue;
+
+        const dateMatch =
+          rowTxt.match(/\b(20\d{2}[-./]\d{1,2}[-./]\d{1,2})\b/) ||
+          rowTxt.match(/\b(\d{1,2}\.\d{1,2})\s*\([월화수목금토일]\)/) ||
+          rowTxt.match(/^(\d{1,2}\s*\([월화수목금토일]\))/) ||
+          rowTxt.match(/^(\d{1,2})일?\s*[(\s]?[월화수목금토일][)\s]?/);
+        if (!dateMatch) continue;
+
+        let isoDate = normalizeIsoDate(dateMatch[1], ym);
+        if (!isoDate && /^\d{1,2}$/.test(dateMatch[1])) {
+          const dn = parseInt(dateMatch[1], 10);
+          if (dn >= 1 && dn <= 31) isoDate = `${ym}-${pad2(dn)}`;
+        }
+        if (!isoDate || !isoDate.startsWith(ym)) continue;
+
+        const times = rowTxt.match(/\b([01]\d|2[0-3]):[0-5]\d(?::[0-5]\d)?\b/g) || [];
+        const durMatch =
+          rowTxt.match(/(\d+)\s*h\s*(\d+)\s*m/i) ||
+          rowTxt.match(/(\d+)\s*시간\s*(\d+)\s*분/);
+        const workedMinutes = durMatch ? parseInt(durMatch[1], 10) * 60 + parseInt(durMatch[2], 10) : 0;
+        const parsedLabels = detectLeaveOrHolidayFromLabel(rowTxt);
+
+        if (times.length > 0 || workedMinutes > 0 || parsedLabels.isHoliday || parsedLabels.leaveLabel) {
+          upsertDay(isoDate, {
+            clockIn: times[0] ? times[0].slice(0, 5) : null,
+            clockOut: times.length >= 2 ? times[1].slice(0, 5) : null,
+            workedMinutes,
+            isHoliday: parsedLabels.isHoliday,
+            holidayName: parsedLabels.holidayName,
+            leaveLabel: parsedLabels.leaveLabel
+          });
+        }
+      }
+    }
+
+    return {
+      yearMonth: ym,
+      days: Array.from(dayMap.values()).sort((a, b) => a.date.localeCompare(b.date)),
+      discoveredMonthlyApiUrl
+    };
+  };
+
+  const fetchSameOriginJson = async (url, extraHeaders = {}) => {
+    try {
+      const res = await fetch(url, {
+        method: 'GET',
+        credentials: 'include',
+        redirect: 'manual',
+        headers: {
+          Accept: 'application/json',
+          'X-Requested-With': 'XMLHttpRequest',
+          ...extraHeaders
+        }
+      });
+      if (res.type === 'opaqueredirect' || res.status === 401 || res.status === 403 || !res.ok) {
+        return { ok: false, status: res.status, data: null };
+      }
+      const ct = (res.headers.get('content-type') || '').toLowerCase();
+      if (!ct.includes('json')) return { ok: false, status: res.status, data: null };
+      return { ok: true, status: res.status, data: await res.json() };
+    } catch (err) {
+      return { ok: false, status: 0, data: null, error: String(err?.message || err) };
+    }
+  };
+
+  const rewriteMonthInUrl = (rawUrl, ym, fromDate, toDate) => {
+    try {
+      const u = new URL(rawUrl, location.origin);
+      const compactYm = ym.replace('-', '');
+      const [yStr, mStr] = ym.split('-');
+      let changed = false;
+      for (const [k, v] of u.searchParams.entries()) {
+        const kl = k.toLowerCase();
+        if (/^\d{4}-\d{2}-\d{2}$/.test(v)) {
+          u.searchParams.set(k, kl.includes('end') || kl.includes('to') ? toDate : fromDate);
+          changed = true;
+        } else if (/^\d{4}-\d{2}$/.test(v)) {
+          u.searchParams.set(k, ym);
+          changed = true;
+        } else if (/^\d{6}$/.test(v) && (v.startsWith('202') || v.startsWith('203'))) {
+          u.searchParams.set(k, compactYm);
+          changed = true;
+        } else if (kl === 'year' && /^\d{4}$/.test(v)) {
+          u.searchParams.set(k, yStr);
+          changed = true;
+        } else if (kl === 'month' && /^\d{1,2}$/.test(v)) {
+          u.searchParams.set(k, String(parseInt(mStr, 10)));
+          changed = true;
+        }
+      }
+      if (!changed && /\/20\d{2}-\d{2}(-\d{2})?/.test(u.pathname)) {
+        u.pathname = u.pathname.replace(/\/20\d{2}-\d{2}(-\d{2})?/, `/${fromDate}`);
+      }
+      return u.toString();
+    } catch {
+      return rawUrl;
+    }
+  };
+
+  const extractDaysFromAnyJsonInPage = (json, ym, upsertFn) => {
+    let found = 0;
+    const visit = (obj) => {
+      if (!obj || typeof obj !== 'object') return;
+      if (Array.isArray(obj)) {
+        obj.forEach(visit);
+        return;
+      }
+
+      const rawDate =
+        obj.detailDay?.day ??
+        obj.accrualDate ??
+        obj.workDate ??
+        obj.baseDate ??
+        obj.attndDate ??
+        obj.targetDate ??
+        obj.solarDate ??
+        obj.logDate ??
+        obj.workingDay ??
+        obj.date ??
+        obj.day;
+
+      const isoDate = normalizeIsoDate(String(rawDate || ''), ym);
+      if (isoDate && isoDate.startsWith(ym)) {
+        const inRaw = toLocalTimeHms(
+          obj.startWorkTime ??
+            obj.clockInTime ??
+            obj.workInTime ??
+            obj.attndInTime ??
+            obj.inTime ??
+            obj.clockInHistory?.checkTime
+        );
+        const outRaw = toLocalTimeHms(
+          obj.endWorkTime ??
+            obj.clockOutTime ??
+            obj.workOutTime ??
+            obj.attndOutTime ??
+            obj.outTime ??
+            obj.clockOutHistory?.checkTime
+        );
+        const timeRe = /\b([01]\d|2[0-3]):[0-5]\d\b/;
+        const clockIn = typeof inRaw === 'string' && timeRe.test(inRaw) ? inRaw.match(timeRe)[0] : null;
+        const clockOut = typeof outRaw === 'string' && timeRe.test(outRaw) ? outRaw.match(timeRe)[0] : null;
+
+        let workedMinutes = 0;
+        const durationCandidates = [
+          obj.dailyWorkHoursDto?.sumWorkingHours,
+          obj.sumWorkingHours,
+          obj.workingTime?.totalStr,
+          obj.workingTime?.total,
+          obj.totalWorkingHours,
+          obj.recognizedWorkingHours,
+          obj.basicWorkingHours,
+          obj.workTime,
+          obj.workingHours,
+          obj.totalWorkTime
+        ];
+        for (const dc of durationCandidates) {
+          const mins = parseDurationToMinutes(dc);
+          if (mins > 0) {
+            workedMinutes = mins;
+            break;
+          }
+        }
+
+        const statusText = [
+          obj.dayWorkStatusName,
+          obj.workStatusName,
+          obj.vacationName,
+          obj.leaveName,
+          obj.holidayName,
+          obj.statusName,
+          obj.dayTypeName
+        ]
+          .filter((v) => typeof v === 'string' && v.trim())
+          .join(' ');
+        const isHoliday = Boolean(
+          obj.holiDay === true ||
+            obj.holiday === true ||
+            obj.isHoliday === true ||
+            /(놀금|지정\s*휴일|공휴일|대체공휴일|임시공휴일|창립기념일|전사\s*휴무|회사\s*휴무|휴일|휴무)/.test(statusText)
+        );
+        const leaveLabel = /(반반차|오전반차|오후반차|반차|연차|월차|휴가|병가|경조|포상휴가|대체휴가)/.test(statusText)
+          ? clean(statusText)
+          : null;
+
+        if (clockIn || clockOut || workedMinutes > 0 || isHoliday || leaveLabel) {
+          found++;
+          upsertFn(isoDate, {
+            clockIn,
+            clockOut,
+            workedMinutes,
+            isHoliday,
+            holidayName: typeof obj.holidayName === 'string' && obj.holidayName.trim() ? obj.holidayName.trim() : null,
+            leaveLabel,
+            statusLabel: clean(statusText) || null
+          });
+        }
+      }
+
+      for (const k of Object.keys(obj)) {
+        if (typeof obj[k] === 'object') visit(obj[k]);
+      }
+    };
+
+    try {
+      visit(json);
+    } catch {}
+    return found;
+  };
+
+  const parseDopCalendarMonthData = (calData, ym, upsertFn, calEventsOut) => {
+    const list = calData?.data?.dayInfoList || calData?.dayInfoList;
+    if (!Array.isArray(list) || list.length === 0) return 0;
+
+    let count = 0;
+    for (const item of list) {
+      if (!item || typeof item !== 'object') continue;
+      const isoDate = normalizeIsoDate(String(item.accrualDate || ''), ym);
+      if (!isoDate || !isoDate.startsWith(ym)) continue;
+
+      const wi = item.workInfo || {};
+      const inHms = toLocalTimeHms(wi.startWorkTime);
+      const outHms = toLocalTimeHms(wi.endWorkTime);
+      const timeRe = /\b([01]\d|2[0-3]):[0-5]\d\b/;
+      const clockIn = typeof inHms === 'string' && timeRe.test(inHms) ? inHms.match(timeRe)[0] : null;
+      const clockOut = typeof outHms === 'string' && timeRe.test(outHms) ? outHms.match(timeRe)[0] : null;
+
+      // workInfo.sumWorkingHours is exact seconds (e.g. 31801 = 8h 50m 1s)
+      const workedSeconds = typeof wi.sumWorkingHours === 'number' && wi.sumWorkingHours > 0 ? wi.sumWorkingHours : 0;
+      const workedMinutes = Math.round((workedSeconds / 60) * 10) / 10;
+
+      // Exact leave hours from leaveList (e.g. 14400 = 4h 반차, 28800 = 8h 연차)
+      const leaves = Array.isArray(item.leaveList) ? item.leaveList : [];
+      let leaveSeconds = 0;
+      const leaveTitles = [];
+      for (const lv of leaves) {
+        if (!lv || typeof lv !== 'object') continue;
+        const sec = typeof lv.leaveHours === 'number' ? lv.leaveHours : 0;
+        leaveSeconds += sec;
+        const t = clean(lv.title || lv.leaveName || lv.name || '휴가');
+        const hrs = sec > 0 ? Math.round((sec / 3600) * 10) / 10 : 0;
+        const labeled = hrs > 0 && hrs < 8 ? `${t}(${hrs}h)` : t;
+        if (labeled) leaveTitles.push(labeled);
+        if (calEventsOut) {
+          calEventsOut.push({
+            date: isoDate,
+            title: labeled || '휴가',
+            eventType: 'leave',
+            calendarName: '다우오피스 근태',
+            calendarScope: 'personal',
+            allDay: sec >= 28800
+          });
+        }
+      }
+      const leaveMinutes = Math.round((leaveSeconds / 60) * 10) / 10;
+
+      // Holidays & Company designated holidays (놀금 / 공휴일 / 유급휴일 등)
+      const holidays = Array.isArray(item.holidayList) ? item.holidayList : [];
+      const holTitles = [];
+      for (const h of holidays) {
+        const hTitle =
+          typeof h === 'string'
+            ? clean(h)
+            : clean(h?.title || h?.holidayName || h?.name || h?.summary || h?.description || '');
+        if (hTitle) {
+          holTitles.push(hTitle);
+          if (calEventsOut) {
+            const isComp = /(놀금|지정|창립|전사|회사|사내|패밀리|리프레시|휴무)/.test(hTitle);
+            calEventsOut.push({
+              date: isoDate,
+              title: hTitle,
+              eventType: 'holiday',
+              calendarName: isComp ? '사내 지정휴일' : '다우오피스 휴일',
+              calendarScope: isComp ? 'company' : 'holiday',
+              allDay: true
+            });
+          }
+        }
+      }
+
+      const dayType = String(item.dayType || '').toUpperCase();
+      const dt = new Date(`${isoDate}T00:00:00+09:00`);
+      const dow = dt.getDay();
+      const isWeekend = dow === 0 || dow === 6;
+      const isNonWorkingDayType =
+        dayType !== '' &&
+        dayType !== 'WORKING_DAY' &&
+        dayType !== 'WORK_DAY' &&
+        !isWeekend;
+
+      const isHoliday = holTitles.length > 0 || isNonWorkingDayType;
+      const holidayName =
+        holTitles.length > 0
+          ? holTitles.join(', ')
+          : isNonWorkingDayType
+            ? (dayType.includes('PAID') || dayType.includes('COMPANY') ? '지정휴일(놀금)' : '휴일')
+            : null;
+
+      if (isHoliday && holTitles.length === 0 && calEventsOut && holidayName) {
+        calEventsOut.push({
+          date: isoDate,
+          title: holidayName,
+          eventType: 'holiday',
+          calendarName: '다우오피스 근태 캘린더',
+          calendarScope: holidayName.includes('지정') || holidayName.includes('놀금') ? 'company' : 'holiday',
+          allDay: true
+        });
+      }
+
+      upsertFn(isoDate, {
+        clockIn,
+        clockOut,
+        workedMinutes,
+        leaveMinutes,
+        isHoliday,
+        holidayName,
+        leaveLabel: leaveTitles.length > 0 ? leaveTitles.join(', ') : null,
+        statusLabel: dayType || null,
+        dayType
+      });
+      count++;
+    }
+    return count;
+  };
+
+  const fetchDashboardInPageContext = async (requestedYearMonth) => {
+    const now = new Date();
+    const ym =
+      requestedYearMonth && /^\d{4}-\d{2}$/.test(requestedYearMonth)
+        ? requestedYearMonth
+        : `${now.getFullYear()}-${pad2(now.getMonth() + 1)}`;
+    const [yStr, mStr] = ym.split('-');
+    const lastDay = new Date(parseInt(yStr, 10), parseInt(mStr, 10), 0).getDate();
+    const fromDate = `${ym}-01`;
+    const toDate = `${ym}-${pad2(lastDay)}`;
+
+    const debug = {
+      ym,
+      pageUrl: location.href,
+      probedUrls: []
+    };
+
+    const dayMap = new Map();
+    const dopCalendarEvents = [];
+    let dopRecordSummary = null;
+
+    const upsertDay = (date, patch) => {
+      if (!date || !date.startsWith(ym)) return;
+      const cur = dayMap.get(date) || {
+        date,
+        clockIn: null,
+        clockOut: null,
+        workedMinutes: 0,
+        leaveMinutes: 0,
+        isHoliday: false,
+        holidayName: null,
+        leaveLabel: null,
+        statusLabel: null,
+        dayType: null
+      };
+      if (patch.clockIn && !cur.clockIn) cur.clockIn = patch.clockIn;
+      if (patch.clockOut && !cur.clockOut) cur.clockOut = patch.clockOut;
+      if (typeof patch.workedMinutes === 'number' && patch.workedMinutes > cur.workedMinutes) {
+        cur.workedMinutes = patch.workedMinutes;
+      }
+      if (typeof patch.leaveMinutes === 'number' && patch.leaveMinutes > cur.leaveMinutes) {
+        cur.leaveMinutes = patch.leaveMinutes;
+      }
+      if (patch.isHoliday) cur.isHoliday = true;
+      if (patch.holidayName && !cur.holidayName) cur.holidayName = patch.holidayName;
+      if (patch.leaveLabel && !cur.leaveLabel) cur.leaveLabel = patch.leaveLabel;
+      if (patch.statusLabel && !cur.statusLabel) cur.statusLabel = patch.statusLabel;
+      if (patch.dayType && !cur.dayType) cur.dayType = patch.dayType;
+      dayMap.set(date, cur);
+    };
+
+    // 1. Primary: DaouOffice 4.0 (DOP) Monthly Work Calendar & Monthly User Record!
+    const dopCalUrl = `/api/attend/normal/work/calendar/monthly?accrualDate=${encodeURIComponent(fromDate)}`;
+    const dopRecUrl = `/api/attend/normal/work/user/record/monthly?accrualDate=${encodeURIComponent(fromDate)}`;
+
+    let [dopCalRes, dopRecRes] = await Promise.all([
+      fetchSameOriginJson(dopCalUrl, { timezoneoffset: '540' }),
+      fetchSameOriginJson(dopRecUrl, { timezoneoffset: '540' })
+    ]);
+
+    debug.probedUrls.push({ url: dopCalUrl, status: dopCalRes.status, ok: dopCalRes.ok });
+    debug.probedUrls.push({ url: dopRecUrl, status: dopRecRes.status, ok: dopRecRes.ok });
+
+    const authExpired = dopCalRes.status === 401 || dopCalRes.status === 403 || dopRecRes.status === 401;
+
+    let dopDayCount = 0;
+    if (dopCalRes.ok && dopCalRes.data) {
+      dopDayCount = parseDopCalendarMonthData(dopCalRes.data, ym, upsertDay, dopCalendarEvents);
+    }
+
+    // If start-of-month accrualDate returned 0 days (e.g. work group started mid/end of month), retry with end-of-month!
+    if (!authExpired && dopDayCount === 0 && toDate !== fromDate) {
+      const dopCalEndUrl = `/api/attend/normal/work/calendar/monthly?accrualDate=${encodeURIComponent(toDate)}`;
+      const dopRecEndUrl = `/api/attend/normal/work/user/record/monthly?accrualDate=${encodeURIComponent(toDate)}`;
+      const [calEndRes, recEndRes] = await Promise.all([
+        fetchSameOriginJson(dopCalEndUrl, { timezoneoffset: '540' }),
+        fetchSameOriginJson(dopRecEndUrl, { timezoneoffset: '540' })
+      ]);
+      debug.probedUrls.push({ url: dopCalEndUrl, status: calEndRes.status, ok: calEndRes.ok });
+      debug.probedUrls.push({ url: dopRecEndUrl, status: recEndRes.status, ok: recEndRes.ok });
+      if (calEndRes.ok && calEndRes.data) {
+        dopDayCount = parseDopCalendarMonthData(calEndRes.data, ym, upsertDay, dopCalendarEvents);
+      }
+      if (recEndRes.ok && recEndRes.data?.data && (!dopRecRes.ok || !dopRecRes.data?.data)) {
+        dopRecRes = recEndRes;
+      }
+    }
+
+    if (dopRecRes.ok && dopRecRes.data?.data) {
+      const rd = dopRecRes.data.data;
+      const uwh = rd.userWorkingHours || {};
+      dopRecordSummary = {
+        workGroupName: rd.workGroupInfo?.workGroupName || null,
+        workRuleType: rd.workGroupInfo?.workRuleType || null,
+        totalWorkingDays: typeof rd.totalWorkingDays === 'number' ? rd.totalWorkingDays : null,
+        minRequiredWorkingMinutes:
+          typeof rd.minRequiredWorkingHours === 'number'
+            ? Math.round((rd.minRequiredWorkingHours / 60) * 10) / 10
+            : null,
+        maxRequiredWorkingMinutes:
+          typeof rd.maxRequiredWorkingHours === 'number'
+            ? Math.round((rd.maxRequiredWorkingHours / 60) * 10) / 10
+            : null,
+        cumulativeWorkingMinutes:
+          typeof uwh.cumulativeWorkingHours === 'number'
+            ? Math.round((uwh.cumulativeWorkingHours / 60) * 10) / 10
+            : null,
+        sumWorkingMinutes:
+          typeof uwh.sumWorkingHours === 'number'
+            ? Math.round((uwh.sumWorkingHours / 60) * 10) / 10
+            : null,
+        leaveMinutes:
+          typeof uwh.leaveHours === 'number' ? Math.round((uwh.leaveHours / 60) * 10) / 10 : null,
+        remainWorkingDays: typeof uwh.remainWorkingDays === 'number' ? uwh.remainWorkingDays : null
+      };
+    }
+
+    // 2. Fallback: Classic DaouOffice /api/user/session + /api/ehr/timeline/month + /api/calendar/* (only if DOP didn't return data)
+    let userId = null;
+    let userName = null;
+    let rawCalendars = [];
+    let rawEvents = [];
+
+    if (dopDayCount === 0) {
+      const baseExtract = extractMonthlyDataFromPage(ym);
+      for (const d of baseExtract.days) upsertDay(d.date, d);
+
+      const sessRes = await fetchSameOriginJson('/api/user/session');
+      if (sessRes.ok && sessRes.data?.data?.id) {
+        userId = sessRes.data.data.id;
+        userName = sessRes.data.data.name || null;
+
+        const timelineUrl = `/api/ehr/timeline/month?baseDate=${encodeURIComponent(fromDate)}&userId=${encodeURIComponent(String(userId))}`;
+        const tlRes = await fetchSameOriginJson(timelineUrl, { timezoneoffset: '540' });
+        if (tlRes.ok && tlRes.data) {
+          extractDaysFromAnyJsonInPage(tlRes.data, ym, upsertDay);
+        }
+
+        const c1 = await fetchSameOriginJson(`/api/calendar/user/${userId}/calendar`);
+        if (c1.ok && Array.isArray(c1.data?.data)) rawCalendars = c1.data.data;
+
+        const calIds = rawCalendars.filter((c) => c && typeof c.id === 'number').map((c) => String(c.id));
+        if (calIds.length > 0) {
+          const params = new URLSearchParams();
+          params.set('timeMin', `${fromDate}T00:00:00.000+09:00`);
+          params.set('timeMax', `${toDate}T23:59:59.999+09:00`);
+          for (const id of calIds) params.append('calendarIds[]', id);
+          const evRes = await fetchSameOriginJson(`/api/calendar/event?${params.toString()}`);
+          if (evRes.ok && Array.isArray(evRes.data?.data)) rawEvents.push(...evRes.data.data);
+        }
+      }
+    }
+
+    return {
+      yearMonth: ym,
+      authExpired,
+      userId,
+      userName,
+      attendanceSource: dopDayCount > 0 ? 'dop-work-calendar-api' : dayMap.size > 0 ? 'tab-extract' : 'none',
+      calendarSource: dopDayCount > 0 ? 'dop-work-calendar-api' : rawEvents.length > 0 ? 'daou-calendar-api' : 'none',
+      days: Array.from(dayMap.values()).sort((a, b) => a.date.localeCompare(b.date)),
+      dopCalendarEvents,
+      dopRecordSummary,
+      rawCalendars,
+      rawEvents,
+      discoveredMonthlyApiUrl: dopDayCount > 0 ? dopCalUrl : null,
+      debug
+    };
+  };
 
   const onPageReady = () => {
     if (document.body) {

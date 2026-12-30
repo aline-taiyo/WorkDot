@@ -258,6 +258,7 @@ public sealed class DaouAttendanceService : IDisposable
         DateTime.Now);
 
     public event Action<AttendanceSnapshot>? SnapshotChanged;
+    public event Action<string>? DashboardDataReceived;
     public event Action<bool>? BridgeConnectionChanged;
 
     public string AppDataFolder =>
@@ -272,6 +273,7 @@ public sealed class DaouAttendanceService : IDisposable
 
         _bridge = new ChromeExtensionBridgeService();
         _bridge.ProbeReceived += OnBridgeProbeReceived;
+        _bridge.DashboardDataReceived += json => DashboardDataReceived?.Invoke(json);
         _bridge.ConnectionStateChanged += connected =>
         {
             BridgeConnectionChanged?.Invoke(connected);
@@ -352,6 +354,28 @@ public sealed class DaouAttendanceService : IDisposable
         {
             // Ignore browser launch errors
         }
+    }
+
+    public async Task<bool> RequestDashboardSyncAsync(string yearMonth, bool isUserAction = false)
+    {
+        CheckDateRollover();
+        _bridge.CheckConnectionTimeout();
+
+        if (!_bridge.IsExtensionConnected)
+            return false;
+
+        string action = string.IsNullOrWhiteSpace(yearMonth)
+            ? "FETCH_DASHBOARD"
+            : $"FETCH_DASHBOARD:{yearMonth}";
+
+        if (isUserAction)
+        {
+            var res = await _bridge.SendCommandAsync(action, TimeSpan.FromSeconds(18));
+            return res.Success;
+        }
+
+        _bridge.EnqueueFireAndForget(action);
+        return true;
     }
 
     public async Task RefreshStatusAsync(bool isUserAction = false)

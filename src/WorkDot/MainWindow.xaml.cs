@@ -20,6 +20,7 @@ public partial class MainWindow : Window
     private readonly AutoUpdateService _autoUpdateService;
     private readonly Win32SnapService _snapService;
     private readonly DaouAttendanceService _attendanceService;
+    private readonly WorkAnalyticsService _analyticsService;
     private readonly TaskbarTrayService _trayService;
     private readonly GlobalHotKeyService _hotKeyService;
     private readonly DispatcherTimer _pollTimer;
@@ -28,6 +29,7 @@ public partial class MainWindow : Window
     private readonly DispatcherTimer _hoverCollapseTimer;
 
     private SettingsWindow? _settingsWindow;
+    private DashboardWindow? _dashboardWindow;
 
     private bool _isPointerDown;
     private bool _hasMovedDuringDrag;
@@ -50,6 +52,7 @@ public partial class MainWindow : Window
         _autoUpdateService = new AutoUpdateService(_settingsService);
         _snapService = new Win32SnapService(this);
         _attendanceService = new DaouAttendanceService();
+        _analyticsService = new WorkAnalyticsService(_attendanceService, _settingsService);
         _trayService = new TaskbarTrayService();
         _hotKeyService = new GlobalHotKeyService();
 
@@ -63,6 +66,7 @@ public partial class MainWindow : Window
         });
         _attendanceService.SnapshotChanged += _ => Dispatcher.Invoke(ApplySettingsAndVisuals);
         _attendanceService.BridgeConnectionChanged += _ => Dispatcher.Invoke(ApplySettingsAndVisuals);
+        _analyticsService.DataChanged += () => Dispatcher.Invoke(ApplySettingsAndVisuals);
 
         WireTrayEvents();
 
@@ -111,6 +115,7 @@ public partial class MainWindow : Window
             _longPressTimer.Stop();
             _hotKeyService.Dispose();
             _autoUpdateService.Dispose();
+            _analyticsService.Dispose();
             _attendanceService.Dispose();
             _trayService.Dispose();
             _snapService.Dispose();
@@ -146,6 +151,7 @@ public partial class MainWindow : Window
 
         _pollTimer.Start();
         await _attendanceService.RefreshStatusAsync();
+        _ = _analyticsService.SyncMonthAsync(DateTime.Today.Year, DateTime.Today.Month, isUserAction: false);
     }
 
     private void RecordInteraction()
@@ -218,6 +224,8 @@ public partial class MainWindow : Window
                 ValWorkText.FontFamily = timeFont;
                 ValBreakText.FontFamily = timeFont;
                 ValClockOutText.FontFamily = timeFont;
+                ValMonthlyText.FontFamily = timeFont;
+                ValDailyAvgText.FontFamily = timeFont;
             }
             catch
             {
@@ -231,11 +239,15 @@ public partial class MainWindow : Window
         HeaderWorkText.FontSize = categoryFontSize;
         HeaderBreakText.FontSize = categoryFontSize;
         HeaderClockOutText.FontSize = categoryFontSize;
+        HeaderMonthlyText.FontSize = categoryFontSize;
+        HeaderDailyAvgText.FontSize = categoryFontSize;
         SubStatusText.FontSize = timeFontSize;
         ValClockInText.FontSize = timeFontSize;
         ValWorkText.FontSize = timeFontSize;
         ValBreakText.FontSize = timeFontSize;
         ValClockOutText.FontSize = timeFontSize;
+        ValMonthlyText.FontSize = timeFontSize;
+        ValDailyAvgText.FontSize = timeFontSize;
 
         bool isLightTheme = _settingsService.IsEffectiveLightTheme();
         System.Windows.Media.Color iconFgColor;
@@ -275,6 +287,8 @@ public partial class MainWindow : Window
         DivWork.Background = dividerBrush;
         DivBreak.Background = dividerBrush;
         DivClockOut.Background = dividerBrush;
+        DivMonthly.Background = dividerBrush;
+        DivDailyAvg.Background = dividerBrush;
 
         ApplyGhostButtonTheme(iconFgColor);
 
@@ -349,9 +363,15 @@ public partial class MainWindow : Window
             WorkStatusKind.Working => "더블클릭: 휴게 전환 · 길게 눌러 퇴근",
             _ => offWorkActionHint
         };
+        var monthReport = _analyticsService.BuildMonthlyReport(now.Year, now.Month, now);
+        string monthTipSummary = monthReport.IsTargetAchieved
+            ? $"이번 달 {WorkAnalyticsService.FormatHoursMinutes(monthReport.TotalEffectiveWorkedMinutes)} / {monthReport.MonthlyTargetMinutes / 60.0:0.#}h (목표 달성!)"
+            : $"이번 달 {WorkAnalyticsService.FormatHoursMinutes(monthReport.TotalEffectiveWorkedMinutes)} / {monthReport.MonthlyTargetMinutes / 60.0:0.#}h · 앞으로 일평균 {WorkAnalyticsService.FormatHoursMinutes(monthReport.RecommendedDailyAverageMinutes)}";
+        DashboardIconButton.ToolTip = $"근무 대시보드 열기\n{monthTipSummary}";
+
         StatusBadgeBorder.ToolTip = isWorkingOrBreak && !string.IsNullOrWhiteSpace(elapsedText)
-            ? $"{stateTitle} ({elapsedText} / 08:00 · {pct}%) · {snapshot.SubText} ({actionHint})"
-            : $"{stateTitle} · {snapshot.SubText} ({actionHint})";
+            ? $"{stateTitle} ({elapsedText} / 08:00 · {pct}%) · {snapshot.SubText}\n{monthTipSummary}\n({actionHint})"
+            : $"{stateTitle} · {snapshot.SubText}\n{monthTipSummary}\n({actionHint})";
 
         // 2. 위젯 확장 모드 vs 기본(미니) 모드 표시 분기
         if (settings.WidgetExpandedMode)
@@ -379,6 +399,8 @@ public partial class MainWindow : Window
                 bool showWork = settings.ShowWorkColumn;
                 bool showBreak = settings.ShowBreakColumn && (isWorkingOrBreak ? snapshot.HasUserBreak(now) : true);
                 bool showClockOut = settings.ShowClockOutColumn && !isWorkingOrBreak;
+                bool showMonthly = settings.ShowMonthlyColumn;
+                bool showDailyAvg = settings.ShowDailyAvgColumn;
                 bool showCategoryLabels = settings.ShowCategoryLabels;
 
                 ColClockIn.Visibility = showClockIn ? Visibility.Visible : Visibility.Collapsed;
@@ -396,8 +418,35 @@ public partial class MainWindow : Window
                 HeaderClockOutText.Visibility = (showClockOut && showCategoryLabels) ? Visibility.Visible : Visibility.Collapsed;
                 DivClockOut.Visibility = (showClockOut && (showClockIn || showWork || showBreak)) ? Visibility.Visible : Visibility.Collapsed;
 
-                bool anyVisible = showClockIn || showWork || showBreak || showClockOut;
+                bool hasPrevBeforeMonthly = showClockIn || showWork || showBreak || showClockOut;
+                ColMonthlyPanel.Visibility = showMonthly ? Visibility.Visible : Visibility.Collapsed;
+                HeaderMonthlyText.Visibility = (showMonthly && showCategoryLabels) ? Visibility.Visible : Visibility.Collapsed;
+                DivMonthly.Visibility = (showMonthly && hasPrevBeforeMonthly) ? Visibility.Visible : Visibility.Collapsed;
+
+                ColDailyAvgPanel.Visibility = showDailyAvg ? Visibility.Visible : Visibility.Collapsed;
+                HeaderDailyAvgText.Visibility = (showDailyAvg && showCategoryLabels) ? Visibility.Visible : Visibility.Collapsed;
+                DivDailyAvg.Visibility = (showDailyAvg && (hasPrevBeforeMonthly || showMonthly)) ? Visibility.Visible : Visibility.Collapsed;
+
+                bool anyVisible = hasPrevBeforeMonthly || showMonthly || showDailyAvg;
                 ExpandedSummaryPanel.Visibility = anyVisible ? Visibility.Visible : Visibility.Collapsed;
+
+                if (showMonthly)
+                {
+                    HeaderMonthlyText.Foreground = headerMutedBrush;
+                    ValMonthlyText.Text = WorkAnalyticsService.FormatCompactHm(monthReport.TotalEffectiveWorkedMinutes);
+                    ValMonthlyText.Foreground = monthReport.IsTargetAchieved ? new SolidColorBrush(greenGaugeColor) : primaryTextBrush;
+                }
+
+                if (showDailyAvg)
+                {
+                    var cyanBrush = new SolidColorBrush((System.Windows.Media.Color)System.Windows.Media.ColorConverter.ConvertFromString(
+                        isLightTheme ? "#0891B2" : "#22D3EE"));
+                    HeaderDailyAvgText.Foreground = monthReport.IsTargetAchieved ? new SolidColorBrush(greenGaugeColor) : cyanBrush;
+                    ValDailyAvgText.Text = monthReport.IsTargetAchieved
+                        ? "달성"
+                        : WorkAnalyticsService.FormatCompactHm(monthReport.RecommendedDailyAverageMinutes);
+                    ValDailyAvgText.Foreground = monthReport.IsTargetAchieved ? new SolidColorBrush(greenGaugeColor) : cyanBrush;
+                }
 
                 if (isWorkingOrBreak)
                 {
@@ -692,6 +741,7 @@ public partial class MainWindow : Window
     private void ApplyGhostButtonTheme(System.Windows.Media.Color fg)
     {
         var fgBrush = new SolidColorBrush(fg);
+        DashboardIconButton.Foreground = fgBrush;
         PortalIconButton.Foreground = fgBrush;
         RefreshIconButton.Foreground = fgBrush;
         SettingsIconButton.Foreground = fgBrush;
@@ -1185,6 +1235,25 @@ public partial class MainWindow : Window
         }
     }
 
+    private void OnOpenDashboardClick(object sender, RoutedEventArgs e)
+    {
+        RecordInteraction();
+
+        if (_dashboardWindow != null && _dashboardWindow.IsLoaded)
+        {
+            if (_dashboardWindow.WindowState == WindowState.Minimized)
+            {
+                _dashboardWindow.WindowState = WindowState.Normal;
+            }
+            _dashboardWindow.Activate();
+            return;
+        }
+
+        _dashboardWindow = new DashboardWindow(_settingsService, _attendanceService, _analyticsService);
+        _dashboardWindow.Closed += (_, _) => _dashboardWindow = null;
+        _dashboardWindow.Show();
+    }
+
     private void OnOpenSettingsClick(object sender, RoutedEventArgs e)
     {
         RecordInteraction();
@@ -1307,6 +1376,7 @@ public partial class MainWindow : Window
         RecordInteraction();
         _attendanceService.ClearManualStatusOverride();
         await _attendanceService.RefreshStatusAsync(isUserAction: true);
+        _ = _analyticsService.SyncMonthAsync(DateTime.Today.Year, DateTime.Today.Month, isUserAction: false);
         if (_attendanceService.CurrentSnapshot.Status == WorkStatusKind.NeedsLogin)
         {
             OpenPortalWindow();

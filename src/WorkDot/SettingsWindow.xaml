@@ -556,25 +556,41 @@
                                                Foreground="#D4D4D8"
                                                Margin="0,0,0,6"/>
 
-                                    <UniformGrid Columns="4" Margin="-2,0,-2,12">
+                                    <UniformGrid Columns="3" Margin="-2,0,-2,12">
                                         <CheckBox x:Name="ShowClockInCheck"
                                                   Style="{StaticResource CategoryPillCheckStyle}"
                                                   Content="출근"
+                                                  Margin="2,2"
                                                   Checked="OnBehaviorCheckChanged"
                                                   Unchecked="OnBehaviorCheckChanged"/>
                                         <CheckBox x:Name="ShowWorkCheck"
                                                   Style="{StaticResource CategoryPillCheckStyle}"
                                                   Content="근무"
+                                                  Margin="2,2"
                                                   Checked="OnBehaviorCheckChanged"
                                                   Unchecked="OnBehaviorCheckChanged"/>
                                         <CheckBox x:Name="ShowBreakCheck"
                                                   Style="{StaticResource CategoryPillCheckStyle}"
                                                   Content="휴게"
+                                                  Margin="2,2"
                                                   Checked="OnBehaviorCheckChanged"
                                                   Unchecked="OnBehaviorCheckChanged"/>
                                         <CheckBox x:Name="ShowClockOutCheck"
                                                   Style="{StaticResource CategoryPillCheckStyle}"
                                                   Content="퇴근"
+                                                  Margin="2,2"
+                                                  Checked="OnBehaviorCheckChanged"
+                                                  Unchecked="OnBehaviorCheckChanged"/>
+                                        <CheckBox x:Name="ShowMonthlyCheck"
+                                                  Style="{StaticResource CategoryPillCheckStyle}"
+                                                  Content="월간"
+                                                  Margin="2,2"
+                                                  Checked="OnBehaviorCheckChanged"
+                                                  Unchecked="OnBehaviorCheckChanged"/>
+                                        <CheckBox x:Name="ShowDailyAvgCheck"
+                                                  Style="{StaticResource CategoryPillCheckStyle}"
+                                                  Content="일평균"
+                                                  Margin="2,2"
                                                   Checked="OnBehaviorCheckChanged"
                                                   Unchecked="OnBehaviorCheckChanged"/>
                                     </UniformGrid>

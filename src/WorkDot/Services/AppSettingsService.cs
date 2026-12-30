@@ -27,6 +27,11 @@ public sealed class AppSettings
     public string PortalHotKey { get; set; } = "Ctrl+Shift+F5"; // 근태홈 열기 기본 단축키
     public double? WidgetLeft { get; set; }                  // 이전 위젯 X 위치 (DIP)
     public double? WidgetTop { get; set; }                   // 이전 위젯 Y 위치 (DIP)
+    public double? DashboardLeft { get; set; }               // 대시보드 창 X 위치 (DIP)
+    public double? DashboardTop { get; set; }                // 대시보드 창 Y 위치 (DIP)
+    public double? DashboardWidth { get; set; }              // 대시보드 창 너비 (DIP)
+    public double? DashboardHeight { get; set; }             // 대시보드 창 높이 (DIP)
+    public bool DashboardMaximized { get; set; }             // 대시보드 창 최대화 상태 여부
     public bool WidgetExpandedMode { get; set; } = true;     // 위젯 확장 모드 (기본 활성화)
     public bool ShowCategoryLabels { get; set; } = true;     // 확장 모드: 출근·근무·휴게·퇴근 라벨 글자 표시 여부
     public double CategoryFontSize { get; set; } = 7.0;      // 확장 모드 카테고리 라벨 글자 크기 (7.0 ~ 18.0, 기본 7pt)
@@ -35,6 +40,9 @@ public sealed class AppSettings
     public bool ShowWorkColumn { get; set; } = true;         // 확장 모드: 근무 표시 여부
     public bool ShowBreakColumn { get; set; } = true;        // 확장 모드: 휴게 표시 여부
     public bool ShowClockOutColumn { get; set; } = true;     // 확장 모드: 퇴근 표시 여부
+    public bool ShowMonthlyColumn { get; set; } = false;     // 확장 모드: 이번 달 누적 근무시간 표시 여부
+    public bool ShowDailyAvgColumn { get; set; } = false;    // 확장 모드: 앞으로 하루 평균 필요 근무시간 표시 여부
+    public double StandardDailyWorkHours { get; set; } = 8.0; // 일일 기준 근무시간 (기본 8.0시간)
     public bool AlwaysOnTop { get; set; } = true;
     public bool ShowInTaskbar { get; set; } = false;         // 작업표시줄 아이콘 표시 여부
     public bool RunAtStartup { get; set; } = true;           // Windows 시작 시 자동 실행 (기본 활성화)
@@ -213,6 +221,7 @@ public sealed class AppSettingsService : IDisposable
         s.WidgetScale = Math.Clamp(Math.Round(s.WidgetScale, 2), 0.70, 3.00);
         s.CategoryFontSize = Math.Clamp(Math.Round(s.CategoryFontSize, 1), 7.0, 18.0);
         s.TimeFontSize = Math.Clamp(Math.Round(s.TimeFontSize, 1), 8.0, 22.0);
+        s.StandardDailyWorkHours = Math.Clamp(Math.Round(s.StandardDailyWorkHours * 2.0, MidpointRounding.AwayFromZero) / 2.0, 4.0, 12.0);
 
         if (string.IsNullOrWhiteSpace(s.TimeFontFamily))
             s.TimeFontFamily = "Cascadia Mono, Consolas";
@@ -228,6 +237,15 @@ public sealed class AppSettingsService : IDisposable
             s.WidgetLeft = null;
         if (s.WidgetTop.HasValue && double.IsNaN(s.WidgetTop.Value))
             s.WidgetTop = null;
+
+        if (s.DashboardLeft.HasValue && double.IsNaN(s.DashboardLeft.Value))
+            s.DashboardLeft = null;
+        if (s.DashboardTop.HasValue && double.IsNaN(s.DashboardTop.Value))
+            s.DashboardTop = null;
+        if (s.DashboardWidth.HasValue)
+            s.DashboardWidth = double.IsNaN(s.DashboardWidth.Value) ? null : Math.Clamp(Math.Round(s.DashboardWidth.Value, 1), 960.0, 4096.0);
+        if (s.DashboardHeight.HasValue)
+            s.DashboardHeight = double.IsNaN(s.DashboardHeight.Value) ? null : Math.Clamp(Math.Round(s.DashboardHeight.Value, 1), 650.0, 2560.0);
 
         if (!TryParseColor(s.WorkingColorHex, out _))
             s.WorkingColorHex = "#10B981";
