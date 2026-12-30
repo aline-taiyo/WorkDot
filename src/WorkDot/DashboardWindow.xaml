@@ -341,6 +341,15 @@
                     </StackPanel>
 
                     <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
+                        <Button x:Name="ClearSimulationsBtn"
+                                Style="{StaticResource QuietBtn}"
+                                Content="시뮬레이션 1건 · 초기화"
+                                Padding="9,4"
+                                Height="28"
+                                Margin="0,0,8,0"
+                                Visibility="Collapsed"
+                                ToolTip="적용된 휴가 시뮬레이션을 모두 해제합니다."
+                                Click="OnClearSimulationsClick"/>
                         <Button Style="{StaticResource ModernIconBtnStyle}" Width="28" Height="28" Margin="0,0,2,0" ToolTip="최소화" Click="OnMinimizeClick">
                             <Path Data="{StaticResource IconMinimize}" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.5" StrokeStartLineCap="Round" Width="11" Height="11" Stretch="Uniform"/>
                         </Button>

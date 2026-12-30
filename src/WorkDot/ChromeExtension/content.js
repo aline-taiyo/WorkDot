@@ -1433,6 +1433,9 @@
       if (typeof patch.workedMinutes === 'number' && patch.workedMinutes > cur.workedMinutes) {
         cur.workedMinutes = patch.workedMinutes;
       }
+      if (typeof patch.unApprovedOvertimeMinutes === 'number' && patch.unApprovedOvertimeMinutes > cur.unApprovedOvertimeMinutes) {
+        cur.unApprovedOvertimeMinutes = patch.unApprovedOvertimeMinutes;
+      }
       if (patch.isHoliday) cur.isHoliday = true;
       if (patch.holidayName && !cur.holidayName) cur.holidayName = patch.holidayName;
       if (patch.leaveLabel && !cur.leaveLabel) cur.leaveLabel = patch.leaveLabel;
@@ -1807,7 +1810,12 @@
 
       // workInfo.sumWorkingHours is exact seconds (e.g. 31801 = 8h 50m 1s)
       const workedSeconds = typeof wi.sumWorkingHours === 'number' && wi.sumWorkingHours > 0 ? wi.sumWorkingHours : 0;
+      const unApprovedOtSec =
+        typeof wi.unApprovedOvertimeWorkingHours === 'number' && wi.unApprovedOvertimeWorkingHours > 0
+          ? wi.unApprovedOvertimeWorkingHours
+          : 0;
       const workedMinutes = Math.round((workedSeconds / 60) * 10) / 10;
+      const unApprovedOvertimeMinutes = Math.round((unApprovedOtSec / 60) * 10) / 10;
 
       // Exact leave hours from leaveList (e.g. 14400 = 4h 반차, 28800 = 8h 연차)
       const leaves = Array.isArray(item.leaveList) ? item.leaveList : [];
@@ -1891,6 +1899,7 @@
         clockIn,
         clockOut,
         workedMinutes,
+        unApprovedOvertimeMinutes,
         leaveMinutes,
         isHoliday,
         holidayName,
@@ -1931,6 +1940,7 @@
         clockIn: null,
         clockOut: null,
         workedMinutes: 0,
+        unApprovedOvertimeMinutes: 0,
         leaveMinutes: 0,
         isHoliday: false,
         holidayName: null,
@@ -1942,6 +1952,9 @@
       if (patch.clockOut && !cur.clockOut) cur.clockOut = patch.clockOut;
       if (typeof patch.workedMinutes === 'number' && patch.workedMinutes > cur.workedMinutes) {
         cur.workedMinutes = patch.workedMinutes;
+      }
+      if (typeof patch.unApprovedOvertimeMinutes === 'number' && patch.unApprovedOvertimeMinutes > cur.unApprovedOvertimeMinutes) {
+        cur.unApprovedOvertimeMinutes = patch.unApprovedOvertimeMinutes;
       }
       if (typeof patch.leaveMinutes === 'number' && patch.leaveMinutes > cur.leaveMinutes) {
         cur.leaveMinutes = patch.leaveMinutes;
@@ -2016,6 +2029,11 @@
             : null,
         leaveMinutes:
           typeof uwh.leaveHours === 'number' ? Math.round((uwh.leaveHours / 60) * 10) / 10 : null,
+        unApprovedOvertimeMinutes:
+          typeof uwh.unApprovedOverTimeWorkingHours === 'number'
+            ? Math.round((uwh.unApprovedOverTimeWorkingHours / 60) * 10) / 10
+            : null,
+        overtimeRecognizeType: rd.workGroupInfo?.overtimeWorkRecognizeType || null,
         remainWorkingDays: typeof uwh.remainWorkingDays === 'number' ? uwh.remainWorkingDays : null
       };
     }

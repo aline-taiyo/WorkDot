@@ -308,6 +308,17 @@ public partial class DashboardWindow : Window
     {
         bool light = _settingsService.IsEffectiveLightTheme();
 
+        // Simulation active indicator in top bar
+        if (r.ManualOverrideCount > 0)
+        {
+            ClearSimulationsBtn.Content = $"시뮬레이션 {r.ManualOverrideCount}건 · 초기화";
+            ClearSimulationsBtn.Visibility = Visibility.Visible;
+        }
+        else
+        {
+            ClearSimulationsBtn.Visibility = Visibility.Collapsed;
+        }
+
         // KPI 1: Monthly Worked
         KpiMonthlyWorkedText.Text = WorkAnalyticsService.FormatHoursMinutes(r.TotalEffectiveWorkedMinutes);
         KpiMonthlyTargetText.Text = $"/ {r.MonthlyTargetMinutes / 60.0:0.#}h";
@@ -316,6 +327,7 @@ public partial class DashboardWindow : Window
 
         string leaveNote = r.TotalCreditedLeaveMinutes > 0 ? $" · 휴가 {r.TotalCreditedLeaveMinutes / 60.0:0.#}h" : "";
         KpiMonthlySubLeft.Text = $"실근무 {WorkAnalyticsService.FormatHoursMinutes(r.TotalActualWorkedMinutes)}{leaveNote}";
+        KpiCardMonthly.ToolTip = null;
 
         if (r.IsTargetAchieved)
         {
@@ -2299,6 +2311,11 @@ public partial class DashboardWindow : Window
             s.DashboardHeight = Math.Round(bounds.Height, 1);
             s.DashboardMaximized = isMaximized;
         });
+    }
+
+    private void OnClearSimulationsClick(object sender, RoutedEventArgs e)
+    {
+        _analyticsService.ClearManualOverridesForMonth(_viewYear, _viewMonth);
     }
 
     private void OnMinimizeClick(object sender, RoutedEventArgs e) => WindowState = WindowState.Minimized;

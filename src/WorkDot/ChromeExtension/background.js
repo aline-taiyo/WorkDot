@@ -817,7 +817,12 @@ function parseDopCalendarMonthBg(calData, ym) {
     const clockIn = inHms ? inHms.slice(0, 5) : null;
     const clockOut = outHms ? outHms.slice(0, 5) : null;
     const workedSeconds = typeof wi.sumWorkingHours === 'number' && wi.sumWorkingHours > 0 ? wi.sumWorkingHours : 0;
+    const unApprovedOtSec =
+      typeof wi.unApprovedOvertimeWorkingHours === 'number' && wi.unApprovedOvertimeWorkingHours > 0
+        ? wi.unApprovedOvertimeWorkingHours
+        : 0;
     const workedMinutes = Math.round((workedSeconds / 60) * 10) / 10;
+    const unApprovedOvertimeMinutes = Math.round((unApprovedOtSec / 60) * 10) / 10;
 
     const leaves = Array.isArray(item.leaveList) ? item.leaveList : [];
     let leaveSeconds = 0;
@@ -892,6 +897,7 @@ function parseDopCalendarMonthBg(calData, ym) {
       clockIn,
       clockOut,
       workedMinutes,
+      unApprovedOvertimeMinutes,
       leaveMinutes,
       isHoliday,
       holidayName,
@@ -967,6 +973,11 @@ async function fetchDopMonthlyViaCookies(ym, fromDate, toDate) {
           : null,
       leaveMinutes:
         typeof uwh.leaveHours === 'number' ? Math.round((uwh.leaveHours / 60) * 10) / 10 : null,
+      unApprovedOvertimeMinutes:
+        typeof uwh.unApprovedOverTimeWorkingHours === 'number'
+          ? Math.round((uwh.unApprovedOverTimeWorkingHours / 60) * 10) / 10
+          : null,
+      overtimeRecognizeType: rd.workGroupInfo?.overtimeWorkRecognizeType || null,
       remainWorkingDays: typeof uwh.remainWorkingDays === 'number' ? uwh.remainWorkingDays : null
     };
   }

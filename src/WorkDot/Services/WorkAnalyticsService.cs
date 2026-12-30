@@ -35,7 +35,8 @@ public sealed record RawAttendanceDayItem(
     string? HolidayName,
     string? LeaveLabel,
     string? StatusLabel,
-    double LeaveMinutes = 0);
+    double LeaveMinutes = 0,
+    double UnApprovedOvertimeMinutes = 0);
 
 public sealed class MonthRawCache
 {
@@ -43,7 +44,9 @@ public sealed class MonthRawCache
     public DateTime FetchedAt { get; set; } = DateTime.MinValue;
     public string? UserName { get; set; }
     public string? WorkGroupName { get; set; }
+    public string? OvertimeRecognizeType { get; set; }
     public double? OfficialMinRequiredMinutes { get; set; }
+    public double? OfficialUnApprovedOvertimeMinutes { get; set; }
     public int? OfficialTotalWorkingDays { get; set; }
     public string AttendanceSource { get; set; } = "none";
     public string CalendarSource { get; set; } = "none";
@@ -175,7 +178,9 @@ public sealed record MonthlyWorkReport(
     WeeklyWorkSummary? CurrentWeek,
     IReadOnlyList<WeeklyWorkSummary> Weeks,
     IReadOnlyList<DailyWorkRecord> Days,
-    IReadOnlyList<HolidayListEntry> HolidaysAndLeaves)
+    IReadOnlyList<HolidayListEntry> HolidaysAndLeaves,
+    int ManualOverrideCount = 0,
+    double UnApprovedOvertimeMinutes = 0)
 {
     public string YearMonth => $"{Year:D4}-{Month:D2}";
     public string MonthTitle => $"{Year}년 {Month}월";
@@ -438,6 +443,11 @@ public sealed class WorkAnalyticsService : IDisposable
                     {
                         leaveMins = lmProp.GetDouble();
                     }
+                    double unApprovedOtMins = 0;
+                    if (item.TryGetProperty("unApprovedOvertimeMinutes", out var uotProp) && uotProp.ValueKind == JsonValueKind.Number)
+                    {
+                        unApprovedOtMins = uotProp.GetDouble();
+                    }
                     attDays.Add(new RawAttendanceDayItem(
                         date,
                         GetStr(item, "clockIn"),
@@ -447,18 +457,24 @@ public sealed class WorkAnalyticsService : IDisposable
                         GetStr(item, "holidayName"),
                         GetStr(item, "leaveLabel"),
                         GetStr(item, "statusLabel"),
-                        leaveMins));
+                        leaveMins,
+                        unApprovedOtMins));
                 }
             }
 
             string? workGroupName = null;
+            string? otRecognizeType = null;
             double? officialMinReq = null;
+            double? officialUnApprovedOt = null;
             int? officialWorkingDays = null;
             if (root.TryGetProperty("dopRecordSummary", out var drs) && drs.ValueKind == JsonValueKind.Object)
             {
                 workGroupName = GetStr(drs, "workGroupName");
+                otRecognizeType = GetStr(drs, "overtimeRecognizeType");
                 if (drs.TryGetProperty("minRequiredWorkingMinutes", out var mrProp) && mrProp.ValueKind == JsonValueKind.Number)
                     officialMinReq = mrProp.GetDouble();
+                if (drs.TryGetProperty("unApprovedOvertimeMinutes", out var uotSumProp) && uotSumProp.ValueKind == JsonValueKind.Number)
+                    officialUnApprovedOt = uotSumProp.GetDouble();
                 if (drs.TryGetProperty("totalWorkingDays", out var wdProp) && wdProp.ValueKind == JsonValueKind.Number)
                     officialWorkingDays = wdProp.GetInt32();
             }
@@ -472,7 +488,9 @@ public sealed class WorkAnalyticsService : IDisposable
                     FetchedAt = DateTime.Now,
                     UserName = userName ?? prev?.UserName,
                     WorkGroupName = workGroupName ?? prev?.WorkGroupName,
+                    OvertimeRecognizeType = otRecognizeType ?? prev?.OvertimeRecognizeType,
                     OfficialMinRequiredMinutes = officialMinReq ?? prev?.OfficialMinRequiredMinutes,
+                    OfficialUnApprovedOvertimeMinutes = officialUnApprovedOt ?? prev?.OfficialUnApprovedOvertimeMinutes,
                     OfficialTotalWorkingDays = officialWorkingDays ?? prev?.OfficialTotalWorkingDays,
                     AttendanceSource = attendanceSource != "none" ? attendanceSource : (prev?.AttendanceSource ?? "none"),
                     CalendarSource = calendarSource != "none" ? calendarSource : (prev?.CalendarSource ?? "none"),
@@ -527,6 +545,29 @@ public sealed class WorkAnalyticsService : IDisposable
             SaveStorage();
         }
         DataChanged?.Invoke();
+    }
+
+    public void ClearManualOverridesForMonth(int year, int month)
+    {
+        string prefix = $"{year:D4}-{month:D2}-";
+        bool removed = false;
+        lock (_syncLock)
+        {
+            var keys = _storage.ManualOverrides.Keys.Where(k => k.StartsWith(prefix, StringComparison.Ordinal)).ToList();
+            foreach (var k in keys)
+            {
+                _storage.ManualOverrides.Remove(k);
+                removed = true;
+            }
+            if (removed)
+            {
+                SaveStorage();
+            }
+        }
+        if (removed)
+        {
+            DataChanged?.Invoke();
+        }
     }
 
     public MonthlyWorkReport BuildMonthlyReport(int year, int month, DateTime? nowOverride = null)
@@ -639,6 +680,12 @@ public sealed class WorkAnalyticsService : IDisposable
             if (workedMinutes <= 0 && !string.IsNullOrWhiteSpace(clockIn) && !string.IsNullOrWhiteSpace(clockOut))
             {
                 workedMinutes = EstimateMinutesFromClockInOut(clockIn, clockOut);
+            }
+
+            // 수동 연차(8h) 시뮬레이션 적용 시 기존 실근무에 +8h 중복 합산되지 않도록 대체 처리
+            if (isManual && kind == WorkDayKind.FullLeave)
+            {
+                workedMinutes = 0.0;
             }
 
             // Live overlay for TODAY so every metric ticks in real time as of current time!
@@ -905,6 +952,11 @@ public sealed class WorkAnalyticsService : IDisposable
             ? Math.Clamp(totalEffectiveWorked / monthlyTargetMinutes, 0.0, 1.5)
             : 0.0;
 
+        double unApprovedOtTotal = rawMonth?.OfficialUnApprovedOvertimeMinutes
+            ?? rawMonth?.AttendanceDays?.Sum(d => d.UnApprovedOvertimeMinutes)
+            ?? 0.0;
+        int manualOverrideCount = dailyRecords.Count(d => d.IsManualOverride);
+
         return new MonthlyWorkReport(
             year,
             month,
@@ -942,7 +994,9 @@ public sealed class WorkAnalyticsService : IDisposable
             currentWeek,
             weeks,
             dailyRecords,
-            holidayList);
+            holidayList,
+            manualOverrideCount,
+            Math.Round(unApprovedOtTotal, 1));
     }
 
     private static (WorkDayKind Kind, string? Label, string SourceLabel, bool IsManual) ClassifyDay(
